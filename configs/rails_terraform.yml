@@ -109,6 +109,10 @@ parameters:
     description: "opt in to the faster spec job (see the README for what the application must provide)"
     type: boolean
     default: false
+  spec-processes:
+    description: "RSpec processes per test container, used only when optimized. Set it to the vCPU count of resource-class, nproc returns the cores of the host."
+    type: integer
+    default: 2
 
 executors:
   spec-default:
@@ -248,6 +252,31 @@ commands: # a reusable command with parameters
           keys:
             - << pipeline.parameters.caches-base-key >>-assets-v1-<< pipeline.parameters.ruby-version >>-{{ checksum "/tmp/assets-cache-key" }}
 
+  run_tests:
+    description: "Install what the CI needs to report on RSpec, then run the given script."
+    parameters:
+      script:
+        type: string
+    steps:
+      - run:
+          name: Test
+          no_output_timeout: 15m
+          command: |
+            yarn
+            mkdir /tmp/test-results
+            if ! bundle info rspec_junit_formatter > /dev/null 2>&1; then
+              bundle add rspec_junit_formatter
+              bundle install
+            fi
+
+            if [ -f /tmp/dynamic_configs/support/dot_simplecov ] && [ ! -f .simplecov ] && bundle info simplecov > /dev/null 2>&1; then
+              cp /tmp/dynamic_configs/support/dot_simplecov .simplecov
+            else
+              echo "simplecov config unavailable, gem not bundled, or project .simplecov present; CI coverage config skipped"
+            fi
+
+            << parameters.script >>
+
 jobs:
   auto_cancel_redundant_workflows:
     docker:
@@ -358,6 +387,23 @@ jobs:
     parallelism: << pipeline.parameters.tests-parallelism >>
     steps:
       - setup_env
+      - when:
+          condition:
+            and:
+              - << pipeline.parameters.optimized >>
+              - not:
+                  equal: [ 1, << pipeline.parameters.spec-processes >> ]
+          steps:
+            - run:
+                name: Check that each RSpec process has its own database
+                command: |
+                  database=$(TEST_ENV_NUMBER=2 ruby -rerb -ryaml -e 'puts YAML.unsafe_load(ERB.new(File.read("config/database.yml")).result).dig("test", "database")')
+                  if [ "$database" != "<< pipeline.parameters.project-name >>2" ]; then
+                    echo "With TEST_ENV_NUMBER=2 the test database is '$database' instead of '<< pipeline.parameters.project-name >>2': the RSpec processes would share it."
+                    echo 'Fix the test section of config/database.yml.ci:  database: << pipeline.parameters.project-name >><%= ENV["TEST_ENV_NUMBER"] %>'
+                    echo "Or set spec-processes to 1."
+                    exit 1
+                  fi
       - restore_cache:
           name: "restore bundler cache"
           keys:
@@ -391,6 +437,19 @@ jobs:
           name: Database initialization
           command: bundle exec rake db:create db:migrate
       - when:
+          condition:
+            and:
+              - << pipeline.parameters.optimized >>
+              - not:
+                  equal: [ 1, << pipeline.parameters.spec-processes >> ]
+          steps:
+            - run:
+                name: Copy the database for the other RSpec processes
+                command: |
+                  for number in $(seq 2 << pipeline.parameters.spec-processes >>); do
+                    createdb --template="<< pipeline.parameters.project-name >>" "<< pipeline.parameters.project-name >>$number"
+                  done
+      - when:
           condition: << pipeline.parameters.optimized >>
           steps:
             - restore_precompiled_assets
@@ -403,26 +462,64 @@ jobs:
                     echo "[warn] no precompiled assets for these sources, RSpec will compile them on the fly"
                   fi
       - fetch_dynamic_configs
-      - run:
-          name: Test
-          no_output_timeout: 15m
-          command: |
-            yarn
-            mkdir /tmp/test-results
-            if ! bundle info rspec_junit_formatter > /dev/null 2>&1; then
-              bundle add rspec_junit_formatter
-              bundle install
-            fi
+      - unless:
+          condition: << pipeline.parameters.optimized >>
+          steps:
+            - run_tests:
+                script: |-
+                  circleci tests glob "spec/**/*_spec.rb" | circleci tests split --split-by=timings > /tmp/tests-to-run
+                  bundle exec rspec $(cat /tmp/tests-to-run) --format progress --format RspecJunitFormatter --out /tmp/test-results/rspec.xml
+      - when:
+          condition: << pipeline.parameters.optimized >>
+          steps:
+            - run_tests:
+                script: |-
+                  processes=<< pipeline.parameters.spec-processes >>
+                  if [ "$processes" -lt 1 ]; then
+                    echo "spec-processes must be at least 1"
+                    exit 1
+                  fi
 
-            if [ -f /tmp/dynamic_configs/support/dot_simplecov ] && [ ! -f .simplecov ] && bundle info simplecov > /dev/null 2>&1; then
-              cp /tmp/dynamic_configs/support/dot_simplecov .simplecov
-            else
-              echo "simplecov config unavailable, gem not bundled, or project .simplecov present; CI coverage config skipped"
-            fi
+                  run_process() {
+                    export TEST_ENV_NUMBER=""
+                    [ "$1" -eq 1 ] || TEST_ENV_NUMBER=$1
+                    export REDIS_DB=$((${REDIS_DB:-0} + $1 - 1))
+                    circleci tests glob "spec/**/*_spec.rb" | circleci tests split --split-by=timings \
+                      --total=$((${CIRCLE_NODE_TOTAL:-1} * processes)) --index=$((${CIRCLE_NODE_INDEX:-0} * processes + $1 - 1)) > "/tmp/tests-to-run-$1"
+                    if [ ! -s "/tmp/tests-to-run-$1" ]; then
+                      echo "No spec file left for this process"
+                      return 0
+                    fi
+                    bundle exec rspec $(cat "/tmp/tests-to-run-$1") --format progress --format RspecJunitFormatter --out "/tmp/test-results/rspec-$1.xml"
+                  }
 
-            circleci tests glob "spec/**/*_spec.rb" | circleci tests split --split-by=timings > /tmp/tests-to-run
-            bundle exec rspec $(cat /tmp/tests-to-run) --format progress --format RspecJunitFormatter --out /tmp/test-results/rspec.xml
+                  mkdir -p /tmp/rspec-logs
+                  for number in $(seq 1 $processes); do
+                    run_process "$number" > "/tmp/rspec-logs/$number.log" 2>&1 &
+                    pids[number]=$!
+                  done
 
+                  echo "One dot per second as long as RSpec makes progress, full logs at the end"
+                  while [ -n "$(jobs -rp)" ]; do
+                    sleep 1
+                    size=$(cat /tmp/rspec-logs/*.log | wc -c)
+                    [ "$size" = "${previous_size:-0}" ] || printf .
+                    previous_size=$size
+                  done
+                  echo
+
+                  failed=0
+                  for number in $(seq 1 $processes); do
+                    status=0
+                    wait "${pids[number]}" || status=$?
+                    [ "$status" -eq 0 ] || failed=1
+                    echo "===== RSpec process $number of $processes, exit status $status ====="
+                    cat "/tmp/rspec-logs/$number.log"
+                  done
+                  exit "$failed"
+            - store_artifacts:
+                path: /tmp/rspec-logs
+                destination: rspec-logs
       - run:
           name: Stash coverage results
           when: always
