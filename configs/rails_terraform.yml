@@ -105,6 +105,47 @@ parameters:
     description: "Base key for caches - change is to invalidate all caches"
     type: string
     default: "my-app"
+  optimized:
+    description: "opt in to the faster spec job (see the README for what the application must provide)"
+    type: boolean
+    default: false
+
+executors:
+  spec-default:
+    working_directory: ~/<< pipeline.parameters.project-name >>
+    resource_class: << pipeline.parameters.resource-class >>
+    docker:
+      - &spec-ruby
+        image: capsens/ruby-node-yarn:<< pipeline.parameters.ruby-version >>
+        environment:
+          PGHOST: localhost
+          PGUSER: << pipeline.parameters.project-name >>
+          RAILS_ENV: test
+      - &spec-redis
+        image: redis:7.2-alpine
+      - &spec-postgres
+        image: postgres:<< pipeline.parameters.pg-image-version >>-alpine
+        environment:
+          POSTGRES_USER: << pipeline.parameters.project-name >>
+          POSTGRES_DB: << pipeline.parameters.project-name >>
+          POSTGRES_PASSWORD: ""
+          POSTGRES_HOST_AUTH_METHOD: trust
+      - image: docker.elastic.co/elasticsearch/elasticsearch:6.7.0
+        environment:
+          - cluster.name: elasticsearch
+          - xpack.security.enabled: false
+          - transport.host: localhost
+          - network.host: 127.0.0.1
+          - http.port: 9200
+          - discovery.type: single-node
+  spec-optimized:
+    description: "same services without Elasticsearch, whose 1.4 GB of memory go to RSpec"
+    working_directory: ~/<< pipeline.parameters.project-name >>
+    resource_class: << pipeline.parameters.resource-class >>
+    docker:
+      - *spec-ruby
+      - *spec-redis
+      - *spec-postgres
 
 
 commands: # a reusable command with parameters
@@ -262,29 +303,7 @@ jobs:
               - node_modules
 
   spec:
-    working_directory: ~/<< pipeline.parameters.project-name >>
-    resource_class: << pipeline.parameters.resource-class >>
-    docker:
-      - image: capsens/ruby-node-yarn:<< pipeline.parameters.ruby-version >>
-        environment:
-          PGHOST: localhost
-          PGUSER: << pipeline.parameters.project-name >>
-          RAILS_ENV: test
-      - image: redis:7.2-alpine
-      - image: postgres:<< pipeline.parameters.pg-image-version >>-alpine
-        environment:
-          POSTGRES_USER: << pipeline.parameters.project-name >>
-          POSTGRES_DB: << pipeline.parameters.project-name >>
-          POSTGRES_PASSWORD: ""
-          POSTGRES_HOST_AUTH_METHOD: trust
-      - image: docker.elastic.co/elasticsearch/elasticsearch:6.7.0
-        environment:
-          - cluster.name: elasticsearch
-          - xpack.security.enabled: false
-          - transport.host: localhost
-          - network.host: 127.0.0.1
-          - http.port: 9200
-          - discovery.type: single-node
+    executor: << pipeline.parameters.optimized and "spec-optimized" or "spec-default" >>
     parallelism: << pipeline.parameters.tests-parallelism >>
     steps:
       - setup_env
