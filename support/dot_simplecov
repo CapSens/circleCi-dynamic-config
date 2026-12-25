@@ -12,7 +12,10 @@ begin
     track_files "{app,lib}/**/*.rb"
   end
 
-  SimpleCov.command_name "RSpec-#{ENV['CIRCLE_NODE_INDEX']}" if ENV["CIRCLE_NODE_INDEX"]
+  if ENV["CIRCLE_NODE_INDEX"]
+    process = ENV["TEST_ENV_NUMBER"].to_s
+    SimpleCov.command_name ["RSpec", ENV["CIRCLE_NODE_INDEX"], process].reject(&:empty?).join("-")
+  end
 
   SimpleCov.at_exit do
     SimpleCov.result.format!
