@@ -223,6 +223,31 @@ commands: # a reusable command with parameters
             git clone --depth 1 https://github.com/CapSens/circleCi-dynamic-config.git /tmp/dynamic_configs || \
               echo "[warn] unable to clone dynamic_configs, fallback support files unavailable"
 
+  restore_precompiled_assets:
+    description: "Restore the assets precompiled for exactly these sources. The key has no fallback prefix, a stale asset would falsify the tests."
+    steps:
+      - run:
+          name: "Compute assets cache key"
+          command: |
+            sources=('*/assets/*' app/javascript 'app/*.js' 'app/*.ts' 'app/*.vue' 'app/*.css' 'app/*.scss')
+            sources+=('*/app/javascript/*' '*.tsx' '*.jsx' '*.svelte' '*.sass' bin lib/tasks Rakefile vendor config)
+            sources+=('*.config.*' '.babelrc*' '.postcssrc*' .browserslistrc '*tsconfig*.json')
+            sources+=(package.json yarn.lock package-lock.json pnpm-lock.yaml 'bun.lock*' Gemfile.lock ':!spec')
+            if grep -qsiE 'tailwind|i18n-js|js-routes' Gemfile.lock package.json || [ -n "$(git ls-files '*/assets/*.erb' 'app/javascript/*.erb')" ]; then
+              echo "Assets depend on the application code (Tailwind, i18n-js, js-routes or ERB), all of it goes into the key"
+              sources+=(app lib)
+            else
+              sources+=(':!config/locales' ':!config/routes*')
+            fi
+            {
+              env | grep -E '^[A-Z0-9_]*(ASSET|CDN|APP_HOST|VITE_)[A-Z0-9_]*=' | sort || true
+              git ls-files --stage -- "${sources[@]}"
+            } > /tmp/assets-cache-key
+      - restore_cache:
+          name: "restore precompiled assets"
+          keys:
+            - << pipeline.parameters.caches-base-key >>-assets-v1-<< pipeline.parameters.ruby-version >>-{{ checksum "/tmp/assets-cache-key" }}
+
 jobs:
   auto_cancel_redundant_workflows:
     docker:
@@ -301,6 +326,32 @@ jobs:
           key: << pipeline.parameters.caches-base-key >>-yarn-{{ checksum "Gemfile.lock" }}-1
           paths:
               - node_modules
+      - when:
+          condition: << pipeline.parameters.optimized >>
+          steps:
+            - restore_precompiled_assets
+            - run:
+                name: Precompile assets
+                command: |
+                  if [ -f /tmp/precompiled-assets/public.tar ]; then
+                    echo "Assets already precompiled for these sources"
+                    circleci-agent step halt
+                    exit 0
+                  fi
+
+                  if ! { yarn install && bundle exec rake assets:precompile; }; then
+                    echo "[warn] assets:precompile failed, the spec job will compile the assets on the fly"
+                    circleci-agent step halt
+                    exit 0
+                  fi
+
+                  mkdir -p /tmp/precompiled-assets
+                  git ls-files --others -z public | tar --null --files-from=- -cf /tmp/precompiled-assets/public.tar
+            - save_cache:
+                name: "save precompiled assets"
+                key: << pipeline.parameters.caches-base-key >>-assets-v1-<< pipeline.parameters.ruby-version >>-{{ checksum "/tmp/assets-cache-key" }}
+                paths:
+                  - /tmp/precompiled-assets
 
   spec:
     executor: << pipeline.parameters.optimized and "spec-optimized" or "spec-default" >>
@@ -339,6 +390,18 @@ jobs:
       - run:
           name: Database initialization
           command: bundle exec rake db:create db:migrate
+      - when:
+          condition: << pipeline.parameters.optimized >>
+          steps:
+            - restore_precompiled_assets
+            - run:
+                name: Extract precompiled assets
+                command: |
+                  if [ -f /tmp/precompiled-assets/public.tar ]; then
+                    tar -xf /tmp/precompiled-assets/public.tar
+                  else
+                    echo "[warn] no precompiled assets for these sources, RSpec will compile them on the fly"
+                  fi
       - fetch_dynamic_configs
       - run:
           name: Test
