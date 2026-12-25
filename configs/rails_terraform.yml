@@ -105,14 +105,18 @@ parameters:
     description: "Base key for caches - change is to invalidate all caches"
     type: string
     default: "my-app"
-  optimized:
-    description: "opt in to the faster spec job (see the README for what the application must provide)"
+  elasticsearch:
+    description: "start an Elasticsearch container next to the specs. Set it to false when the application does not use it, to free about 1.4 GB of memory."
+    type: boolean
+    default: true
+  precompile-assets:
+    description: "compile the assets once in save_and_restore_caches and share them with the spec containers, instead of compiling them in each one"
     type: boolean
     default: false
   spec-processes:
-    description: "RSpec processes per test container, used only when optimized. Set it to the vCPU count of resource-class, nproc returns the cores of the host."
+    description: "RSpec processes per test container, each with its own database. At most the vCPU count of resource-class (2 for medium): nproc returns the cores of the host, so it cannot be detected."
     type: integer
-    default: 2
+    default: 1
 
 executors:
   spec-default:
@@ -142,8 +146,7 @@ executors:
           - network.host: 127.0.0.1
           - http.port: 9200
           - discovery.type: single-node
-  spec-optimized:
-    description: "same services without Elasticsearch, whose 1.4 GB of memory go to RSpec"
+  spec-without-elasticsearch:
     working_directory: ~/<< pipeline.parameters.project-name >>
     resource_class: << pipeline.parameters.resource-class >>
     docker:
@@ -356,7 +359,7 @@ jobs:
           paths:
               - node_modules
       - when:
-          condition: << pipeline.parameters.optimized >>
+          condition: << pipeline.parameters.precompile-assets >>
           steps:
             - restore_precompiled_assets
             - run:
@@ -383,16 +386,14 @@ jobs:
                   - /tmp/precompiled-assets
 
   spec:
-    executor: << pipeline.parameters.optimized and "spec-optimized" or "spec-default" >>
+    executor: << pipeline.parameters.elasticsearch and "spec-default" or "spec-without-elasticsearch" >>
     parallelism: << pipeline.parameters.tests-parallelism >>
     steps:
       - setup_env
       - when:
           condition:
-            and:
-              - << pipeline.parameters.optimized >>
-              - not:
-                  equal: [ 1, << pipeline.parameters.spec-processes >> ]
+            not:
+              equal: [ 1, << pipeline.parameters.spec-processes >> ]
           steps:
             - run:
                 name: Check that each RSpec process has its own database
@@ -438,10 +439,8 @@ jobs:
           command: bundle exec rake db:create db:migrate
       - when:
           condition:
-            and:
-              - << pipeline.parameters.optimized >>
-              - not:
-                  equal: [ 1, << pipeline.parameters.spec-processes >> ]
+            not:
+              equal: [ 1, << pipeline.parameters.spec-processes >> ]
           steps:
             - run:
                 name: Copy the database for the other RSpec processes
@@ -450,7 +449,7 @@ jobs:
                     createdb --template="<< pipeline.parameters.project-name >>" "<< pipeline.parameters.project-name >>$number"
                   done
       - when:
-          condition: << pipeline.parameters.optimized >>
+          condition: << pipeline.parameters.precompile-assets >>
           steps:
             - restore_precompiled_assets
             - run:
@@ -462,15 +461,18 @@ jobs:
                     echo "[warn] no precompiled assets for these sources, RSpec will compile them on the fly"
                   fi
       - fetch_dynamic_configs
-      - unless:
-          condition: << pipeline.parameters.optimized >>
+      - when:
+          condition:
+            equal: [ 1, << pipeline.parameters.spec-processes >> ]
           steps:
             - run_tests:
                 script: |-
                   circleci tests glob "spec/**/*_spec.rb" | circleci tests split --split-by=timings > /tmp/tests-to-run
                   bundle exec rspec $(cat /tmp/tests-to-run) --format progress --format RspecJunitFormatter --out /tmp/test-results/rspec.xml
       - when:
-          condition: << pipeline.parameters.optimized >>
+          condition:
+            not:
+              equal: [ 1, << pipeline.parameters.spec-processes >> ]
           steps:
             - run_tests:
                 script: |-
