@@ -49,7 +49,7 @@ What the application must provide:
 
 Not supported with `spec-processes` above 1: several databases in the `test` section (the check stops the job), and a project that defines `DATABASE_URL` (every process would use that database, and the check does not see it). Not supported at all yet: Webpacker and Shakapacker, whose digest lives in `tmp/` and is not cached, so every process compiles again in the same folder.
 
-The full RSpec output of each process is printed at the end of the `Test` step and stored in the `rspec-logs` artifacts, which are the only trace left when a process hangs until the timeout.
+The `Test` step shows the output of all the RSpec processes live, mixed together. It ends with one summary per process, and with the full output of the ones that failed. The output of each process is also stored in the `rspec-logs` artifacts.
 
 `rake assets:precompile` runs with `RAILS_ENV=test` in a job that has neither PostgreSQL nor Redis: an initializer that needs one of them makes it fail, and the gain is lost. If a cached asset is ever wrong, change `caches-base-key`.
 

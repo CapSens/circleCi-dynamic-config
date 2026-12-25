@@ -495,26 +495,25 @@ jobs:
 
                   mkdir -p /tmp/rspec-logs
                   for number in $(seq 1 $processes); do
-                    run_process "$number" > "/tmp/rspec-logs/$number.log" 2>&1 &
+                    (run_process "$number" 2>&1 | tee "/tmp/rspec-logs/$number.log") &
                     pids[number]=$!
                   done
 
-                  echo "One dot per second as long as RSpec makes progress, full logs at the end"
-                  while [ -n "$(jobs -rp)" ]; do
-                    sleep 1
-                    size=$(cat /tmp/rspec-logs/*.log | wc -c)
-                    [ "$size" = "${previous_size:-0}" ] || printf .
-                    previous_size=$size
+                  for number in $(seq 1 $processes); do
+                    statuses[number]=0
+                    wait "${pids[number]}" || statuses[number]=$?
                   done
-                  echo
 
                   failed=0
                   for number in $(seq 1 $processes); do
-                    status=0
-                    wait "${pids[number]}" || status=$?
-                    [ "$status" -eq 0 ] || failed=1
-                    echo "===== RSpec process $number of $processes, exit status $status ====="
-                    cat "/tmp/rspec-logs/$number.log"
+                    echo
+                    echo "===== RSpec process $number of $processes, exit status ${statuses[number]} ====="
+                    if [ "${statuses[number]}" -eq 0 ]; then
+                      grep -E '^Finished in | examples?, ' "/tmp/rspec-logs/$number.log" || true
+                    else
+                      failed=1
+                      cat "/tmp/rspec-logs/$number.log"
+                    fi
                   done
                   exit "$failed"
             - store_artifacts:
