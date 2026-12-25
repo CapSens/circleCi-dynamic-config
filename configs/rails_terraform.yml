@@ -352,7 +352,7 @@ jobs:
             yarn install || true
       - save_cache:
           name: "save yarn cache"
-          key: << pipeline.parameters.caches-base-key >>-yarn-{{ checksum "<< pipeline.parameters.optimized and "yarn.lock" or "Gemfile.lock" >>" }}-1
+          key: << pipeline.parameters.caches-base-key >>-yarn-{{ checksum "Gemfile.lock" }}-1
           paths:
               - node_modules
       - when:

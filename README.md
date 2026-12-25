@@ -32,7 +32,6 @@ What it does:
 * Elasticsearch is no longer started, which frees about 1.4 GB of memory for RSpec.
 * `save_and_restore_caches` precompiles the assets once and caches them, `spec` restores them. The cache key covers the sources of the assets (assets folders, JavaScript, `config`, `vendor`, lock files) and has no fallback. If the precompilation fails or the cache is missing, a `[warn]` line is printed and RSpec compiles on the fly as before.
 * Each test container runs `spec-processes` RSpec processes. Specs are split by timings across all the processes of all the containers. Set it to the vCPU count of `resource-class` (2 for `medium`), and lower it if a process ends with exit status 137 (out of memory).
-* The yarn cache is saved under the checksum of `yarn.lock` (it is otherwise saved under the one of `Gemfile.lock` and never matches exactly).
 
 What the application must provide:
 
