@@ -90,6 +90,10 @@ All templates accept these key parameters in the continuation step:
 - `rails-env`: Environment name (staging/production)
 - `resource-class`: CircleCI resource class (small/medium/large)
 
+Parameters of `rails_terraform.yml` only:
+- `optimized`: Opt in to the faster `spec` job (default: false), see "Optimized specs"
+- `spec-processes`: RSpec processes per test container, used only when `optimized` (default: 2)
+
 Terraform-specific parameters:
 - `ecr-repository`: AWS ECR repository name
 - `tfvars`: S3 path to terraform tfvars file
@@ -128,6 +132,16 @@ When `tests-parallelism` > 1:
 - Each pipeline spawns N containers (resource cost multiplier)
 - Uses `circleci tests glob` and `circleci tests split --split-by=timings`
 - Only enable for projects where test speed improvement justifies the cost
+
+## Optimized Specs
+
+`optimized: true` in `rails_terraform.yml` removes Elasticsearch, shares precompiled assets through an exact cache key, runs `spec-processes` RSpec processes per container and fixes the yarn cache key. The README lists what the application must provide.
+
+Rules when editing this template:
+- With `optimized: false`, the compiled configuration must not change. Compare the output of `circleci config process configs/rails_terraform.yml --pipeline-parameters 'optimized: false'` with the one of `master`.
+- Keep the names of the jobs and of the `workflow` workflow: GitHub required checks and `auto_cancel_redundant_workflows` rely on them. The `spec` job picks its executor (`spec-default` or `spec-optimized`) with an expression, so nothing is duplicated.
+- Everything that can change the result of `assets:precompile` belongs to the key computed by `restore_precompiled_assets`. Increment `assets-v1` in both the restore and save keys when the recipe changes.
+- `fetch_dynamic_configs` clones the default branch: a change to `support/dot_simplecov` is not used by a project that tests another branch of this repository.
 
 ## Deployment Flow
 
